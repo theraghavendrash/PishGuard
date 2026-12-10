@@ -50,7 +50,7 @@ export class BackendNotConnectedError extends Error {
   }
 }
 
-const API_URL = '/api'
+const API_URL = import.meta.env.VITE_API_BASE_URL;
 
 async function readReport(response: Response): Promise<AnalysisReport> {
   if (!response.ok) {
