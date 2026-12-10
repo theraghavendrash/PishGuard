@@ -1,0 +1,16 @@
+.venv/
+ml-venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.env
+node_modules/
+frontend/dist/
+datasets/
+ml/artifacts_holdout*/
+ml/artifacts/*.joblib
+*.eml
+!docs/samples/*.eml
+.vscode/
+Thumbs.db
