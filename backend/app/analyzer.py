@@ -6,6 +6,7 @@ The points are summed (capped at 100) into the riskScore.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from datetime import datetime, timezone
 from email.utils import parseaddr
 from typing import Dict, List, Optional, Tuple
@@ -23,7 +24,7 @@ SEVERITY_ORDER = {"safe": 0, "suspicious": 1, "dangerous": 2}
 # ----------------------------------------------------------------------------
 BRANDS: Dict[str, set] = {
     "paypal": {"paypal.com", "paypal.me"},
-    "amazon": {"amazon.com", "amazon.in", "amazon.co.uk", "amazonaws.com"},
+    "amazon": {"amazon.com", "amazon.in", "amazon.co.uk", "amazonaws.com", "amazonses.com"},
     "microsoft": {"microsoft.com", "live.com", "outlook.com", "office.com",
                   "office365.com", "microsoftonline.com", "sharepoint.com"},
     "google": {"google.com", "gmail.com", "youtube.com", "googleapis.com",
@@ -37,6 +38,20 @@ BRANDS: Dict[str, set] = {
     "paytm": {"paytm.com"},
     "hdfc": {"hdfcbank.com", "hdfc.com"},
     "icici": {"icicibank.com"},
+    "hdfcbank": {"hdfcbank.com"},
+    "icicibank": {"icicibank.com"},
+    "axisbank": {"axisbank.com"},
+    "kotak": {"kotak.com", "kotak.bank.in", "kotakbank.com"},
+    "sbi": {"sbi.co.in", "onlinesbi.sbi", "onlinesbi.com", "sbi.bank.in", "sbicard.com"},
+    "onlinesbi": {"sbi.co.in", "onlinesbi.sbi", "onlinesbi.com", "sbi.bank.in"},
+    "pnb": {"pnbindia.in", "pnb.bank.in"},
+    "phonepe": {"phonepe.com"},
+    "airtel": {"airtel.in", "airtel.com"},
+    "uidai": {"uidai.gov.in"},
+    "incometax": {"incometax.gov.in", "incometaxindia.gov.in"},
+    "irctc": {"irctc.co.in", "irctc.com"},
+    "epfo": {"epfindia.gov.in", "epfo.gov.in"},
+    "npci": {"npci.org.in"},
 }
 FREEMAIL = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com",
             "proton.me", "protonmail.com", "icloud.com", "mail.com", "rediffmail.com"}
@@ -58,15 +73,42 @@ URGENCY_PATTERNS = [
     r"\bpermanently (?:deleted|closed|blocked|disabled)\b",
     r"\baction required\b",
     r"\b(?:unusual|suspicious) (?:sign-?in|activity|login)\b",
+    r"\b(?:temporary|permanent)(?: account)? (?:suspension|block(?:ing)?|closure)\b",
+    r"\bkeep your account (?:active|open)\b",
+    r"\b(?:connection|service|sim(?: card)?|number) (?:will be|is going to be) (?:disconnected|blocked|deactivated|suspended)\b",
 ]
-CREDENTIAL_REQUEST = (
-    r"\b(?:verify|confirm|update|validate|re-?enter|provide|send) (?:your |the )?"
-    r"(?:password|account|identity|login|credentials|payment|billing|card|bank|otp|pin)\b"
-)
-CREDENTIAL_MENTION = (
-    r"\b(?:password|passcode|otp|one[- ]time (?:code|password)|cvv|ssn|"
-    r"social security|card number|account number|credentials)\b"
-)
+REQ_VERB = (r"(?:share|send|provide|enter|submit|reply with|give|fill(?: in| out)?|confirm|update|"
+            r"verify|validate|re-?enter|upload|forward|tell us|type|disclose)")
+SECRET_ITEMS = {
+    "password": r"pass(?:word|code)s?",
+    "OTP": r"otp|one[- ]time (?:code|password|pin)|verification code",
+    "PIN": r"(?:upi |atm |m|net ?banking |debit |credit )?pin",
+    "CVV": r"cvv|cvc|security code",
+    "card details": r"card (?:number|details)|(?:debit|credit) card",
+    "net-banking login": r"net ?banking (?:id|details|credentials|password)|login (?:details|credentials|id)|credentials",
+}
+PERSONAL_ITEMS = {
+    "Aadhaar": r"aadh?aa?r(?: number| card)?",
+    "PAN": r"pan(?: number| card)?",
+    "date of birth": r"date of birth|dob",
+    "home address": r"(?:home|residential|postal|mailing|current|permanent) address",
+    "passport": r"passport(?: number| details)?",
+    "SSN": r"ssn|social security(?: number)?",
+    "bank details": r"bank (?:account )?(?:details|number)|account (?:number|details)|banking details|ifsc(?: code)?",
+    "personal details": r"personal (?:details|information|data)|kyc (?:details|documents)|id proof",
+    "selfie / photo ID": r"selfie|photo id",
+}
+NEGATION = re.compile(r"\b(?:never|do not|don't|dont|not|won't|will not|cannot|can't|shouldn't|should not|nor)\b", re.I)
+ACCOUNT_ACTION = (r"\b(?:verify|confirm|validate|re-?verify|update)\s+(?:your|the)\s+"
+                  r"(?:bank\s+|online\s+)?(?:account|identity|login|bank|payment|billing|bill|kyc|details)\b")
+LINK_ACTION = (r"\b(?:click|tap|open|visit|follow)\b[^.\n]{0,40}?\b(?:link|button|url|below)\b[^.\n]{0,60}?"
+               r"\b(?:verify|confirm|update|claim|unlock|reactivate|log ?in|sign ?in|secure|kyc|refund|reward)\b|"
+               r"\b(?:verify|confirm|update|claim|unlock|reactivate|log ?in|sign ?in|kyc)\b[^.\n]{0,50}?"
+               r"\b(?:click|tap|follow)\b[^.\n]{0,30}\b(?:link|button|url|below|here)\b")
+FREE_HOSTING = ("forms.gle", "weebly.com", "wixsite.com", "blogspot.com", "github.io", "firebaseapp.com",
+                "web.app", "netlify.app", "vercel.app", "pages.dev", "glitch.me", "sites.google.com",
+                "000webhostapp.com", "herokuapp.com", "webflow.io", "typeform.com", "jotform.com")
+LOGIN_PATHS = ("/login", "/signin", "/verify", "/kyc", "/otp", "/secure", "/update", "/confirm")
 LURE_PATTERNS = [
     r"\byou(?:'ve| have) won\b", r"\blottery\b", r"\bprize\b", r"\bgift card\b",
     r"\bclaim your (?:reward|refund|prize)\b", r"\binheritance\b",
@@ -81,6 +123,20 @@ EXEC_EXT = {"exe", "scr", "bat", "cmd", "js", "vbs", "ps1", "msi", "jar", "lnk",
 RISKY_FILE = re.compile(
     r"\b[\w\-]+(?:\.[\w\-]+)*\.(exe|scr|bat|cmd|js|vbs|ps1|msi|jar|iso|lnk|hta|"
     r"docm|xlsm|pptm|zip|rar|7z)\b", re.I)
+
+# --- money requests, UPI and "verification" pretexts (common in India-focused scams) -----------
+MONEY_AMOUNT = r"(?<![A-Za-z])(?:₹|rs\.?|inr|usd|\$|€|£)\s?\d[\d,]*"
+SEND_VERB = r"\b(?:send|transfer|pay|deposit|remit|wire)\b"
+PAY_CHANNEL = r"\b(?:upi|gift ?cards?|bitcoin|crypto(?:currency)?|wallet)\b"
+PAY_PRETEXT = (r"\b(?:verif\w*|unlock|re-?activat\w*|release|processing fee|clearance|"
+               r"restore|avoid|keep your account)\b")
+UPI_HANDLE = re.compile(
+    r"\b[\w.\-]{2,}@(?:ok(?:axis|hdfcbank|icici|sbi)|ybl|ibl|axl|paytm|upi|apl|sbi|icici|"
+    r"hdfcbank|axisbank|pnb|barodampay|kotak|fbl|rbl|idfcbank|airtel|freecharge)\b(?!\.\w)", re.I)
+VERIFICATION_PRETEXT = (r"\b(?:bank|account|kyc|identity|card)\s+verification\b|"
+                        r"\bkyc\b[^.\n]{0,30}\b(?:pending|expired?|incomplete|update)\b")
+SECURITY_WORDS = {"secure", "security", "verify", "verification", "login", "signin", "account",
+                  "update", "support", "alert", "banking", "kyc", "helpdesk"}
 
 HEADER_RE = re.compile(
     r"^(from|to|subject|date|reply-to|return-path|message-id|received-spf|"
@@ -145,8 +201,13 @@ def brand_in_domain(host: str) -> Optional[str]:
     for brand, official in BRANDS.items():
         if reg in official:
             continue
-        if any(t == brand or (len(brand) >= 6 and brand in t) for t in tokens):
-            return brand
+        for t in tokens:
+            if t == brand or (len(brand) >= 6 and brand in t):
+                return brand
+            # one-letter typos / swaps: paypai, microsfot, netflex ...
+            if (len(brand) >= 6 and t[:1] == brand[:1] and abs(len(t) - len(brand)) <= 2
+                    and SequenceMatcher(None, t, brand).ratio() >= 0.82):
+                return brand
     return None
 
 
@@ -210,6 +271,11 @@ def analyze_sender(headers: Dict[str, str]) -> Tuple[Optional[SenderAnalysis], L
                 r"(security|support|billing|admin|service|helpdesk|account|verify)", local):
             add(12, "suspicious", "Official-sounding address on a free email service",
                 f"Companies use their own domains. '{local}' at {domain} is something anyone can register.")
+        label_parts = registered_domain(domain).split(".")[0].split("-")
+        if len(label_parts) >= 2 and any(p in SECURITY_WORDS for p in label_parts):
+            add(10, "suspicious", "Sender domain is assembled from security-sounding words",
+                f"{domain} strings together words like 'secure' or 'verify'. Real organisations use "
+                "their normal domain; throwaway domains imitate trust with extra words.")
         if domain.endswith(RISKY_TLDS):
             add(8, "suspicious", "Sender domain uses a high-abuse ending",
                 f"The ending of {domain} is frequently abused in phishing campaigns.")
@@ -303,6 +369,18 @@ def analyze_url(shown: str, dest: str) -> Tuple[UrlFinding, int]:
             flag(25, f"imitates {brand.title()} but is not its real domain")
         if host.endswith(RISKY_TLDS):
             flag(8, "uses an ending frequently abused in phishing")
+        try:
+            path = urlparse(full).path.lower()
+        except ValueError:
+            path = ""
+        if host.endswith(FREE_HOSTING) or (host == "docs.google.com" and "/forms" in path):
+            flag(12, "is a free web page or online form, a common way to collect stolen details")
+        parts = registered_domain(host).split(".")[0].split("-")
+        if len(parts) >= 2 and any(p in SECURITY_WORDS for p in parts):
+            flag(10, "has a domain built from words like 'secure' or 'verify'")
+        if any(path.startswith(x) or x + "/" in path for x in LOGIN_PATHS) and \
+                registered_domain(host) not in set().union(*BRANDS.values()):
+            flag(5, "points to a login or verification page on an unfamiliar domain")
         if host.count(".") >= 4:
             flag(6, "has an unusually long chain of subdomains")
         if host.count("-") >= 3:
@@ -331,6 +409,19 @@ def analyze_urls(links) -> Tuple[List[UrlFinding], List[Scored]]:
     return urls, scored
 
 
+def find_requests(text: str, items: Dict[str, str]) -> Dict[str, str]:
+    """Phrases where the sender ASKS for an item. Warnings such as 'never share your OTP' are skipped."""
+    found: Dict[str, str] = {}
+    for label, pattern in items.items():
+        rx = re.compile(rf"\b{REQ_VERB}\b([^.\n?!]{{0,40}}?)\b(?:{pattern})\b", re.I)
+        for m in rx.finditer(text):
+            same_sentence_before = re.split(r"[.!?\n]", text[:m.start()])[-1]
+            if NEGATION.search(same_sentence_before) or NEGATION.search(m.group(1)):
+                continue
+            found.setdefault(label, " ".join(m.group(0).split())[:70])
+    return found
+
+
 def analyze_content(text: str, body: str, has_links: bool) -> List[Scored]:
     scored: List[Scored] = []
 
@@ -343,23 +434,40 @@ def analyze_content(text: str, body: str, has_links: bool) -> List[Scored]:
             "suspension or loss of access. Legitimate services rarely demand immediate action this way.",
             " · ".join(urgency[:4]))))
 
-    request = find_matches(CREDENTIAL_REQUEST, text)
-    mention = find_matches(CREDENTIAL_MENTION, text)
-    if request:
-        scored.append((25, make(
-            "credential-request", "content", "dangerous", "Asks you to verify or provide credentials",
-            "Genuine companies do not ask you to confirm passwords, PINs or one-time codes through "
-            "an email link or reply.", " · ".join(request[:3]))))
-    elif mention:
-        scored.append((8, make(
-            "credential-mention", "content", "suspicious", "Mentions sensitive credentials",
-            "The message refers to passwords or codes. This can be harmless (for example a security "
-            "notice) but is worth checking.", " · ".join(mention[:3]))))
+    secrets = find_requests(text, SECRET_ITEMS)
+    if secrets:
+        scored.append((35, make(
+            "credential-request", "content", "dangerous", "Asks for an OTP, PIN, password or card details",
+            "No genuine bank or service asks you to send these by email, message or web form. Anyone who "
+            "has them can empty your account or take it over.",
+            " \u00b7 ".join(list(secrets.values())[:3]))))
 
-    if any(f.id == "urgency" for _, f in scored) and request:
-        scored.append((10, make(
-            "combo", "content", "dangerous", "Pressure combined with a credential request",
-            "Urgency plus a request for login details is the classic phishing pattern.")))
+    personal = find_requests(text, PERSONAL_ITEMS)
+    if personal:
+        n = len(personal)
+        scored.append((min(40, 20 + 10 * (n - 1)), make(
+            "personal-data-request", "content", "dangerous" if n >= 2 else "suspicious",
+            "Asks for personal or banking details",
+            "Requests for items such as Aadhaar, PAN, date of birth, bank account numbers or KYC documents "
+            "are how identity theft and account takeover start. Banks and government bodies do not collect "
+            "these through an email reply or an unknown link.",
+            f"{', '.join(personal)}: " + next(iter(personal.values())))))
+
+    account_action = find_matches(ACCOUNT_ACTION, text)
+    if account_action:
+        scored.append((12, make(
+            "account-action", "content", "suspicious", "Tells you to verify or confirm your account",
+            "'Verify your account' is the most common pretext for a fake login page. Go to the service "
+            "yourself (official app or typed address) instead of using a link in the message.",
+            " \u00b7 ".join(account_action[:3]))))
+
+    link_action = re.search(LINK_ACTION, text, re.I)
+    if link_action and has_links:
+        scored.append((12, make(
+            "link-pressure", "content", "suspicious", "Pushes you to click a link to verify, update or claim",
+            "Combining a call to click with a reason to log in, verify or claim is how phishing pages get "
+            "visitors. Check where the link really goes before you tap it.",
+            " ".join(link_action.group(0).split())[:90])))
 
     lures = find_matches(LURE_PATTERNS, text)
     if lures:
@@ -390,6 +498,44 @@ DOUBLE_EXT = re.compile(
     r"\.(?:pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|txt)\.(?:exe|scr|js|bat|cmd|vbs|lnk|hta|jar|ps1)$", re.I)
 RISKY_NAME = re.compile(
     r"\.(?:exe|scr|bat|cmd|js|vbs|ps1|msi|jar|iso|lnk|hta|docm|xlsm|pptm|zip|rar|7z|html?|svg)$", re.I)
+
+
+def analyze_payment(text: str) -> List[Scored]:
+    """Requests to SEND money (often 'to verify'), UPI IDs, and bank/KYC verification pretexts."""
+    scored: List[Scored] = []
+    hits, pretext = [], False
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if re.search(SEND_VERB, sentence, re.I) and (
+                re.search(MONEY_AMOUNT, sentence, re.I) or re.search(PAY_CHANNEL, sentence, re.I)):
+            hits.append(" ".join(sentence.split())[:90])
+            pretext = pretext or bool(re.search(PAY_PRETEXT, sentence, re.I))
+    if hits:
+        if pretext:
+            scored.append((50, make(
+                "payment-request", "content", "dangerous", "Asks you to pay money to 'verify' or keep an account",
+                "Banks and genuine services never ask you to send money to verify, unlock or keep an "
+                "account. This is a classic payment scam: the 'verification' payment goes straight to "
+                "the fraudster.", hits[0])))
+        else:
+            scored.append((15, make(
+                "payment-request", "content", "suspicious", "Asks you to send money",
+                "The message asks for a payment. Confirm the request through the organisation's official "
+                "website, app or phone number before paying anything.", hits[0])))
+    upi = UPI_HANDLE.search(text)
+    if upi:
+        scored.append((10, make(
+            "upi-id", "content", "suspicious", "Contains a UPI payment ID",
+            "UPI IDs receive money. An unexpected message that gives you an ID to pay is a common scam "
+            "pattern. Never pay an ID you did not look up yourself, and never approve unexpected "
+            "payment (collect) requests or share your UPI PIN.", upi.group(0))))
+    pretexts = find_matches(VERIFICATION_PRETEXT, text)
+    if pretexts:
+        scored.append((10, make(
+            "verification-pretext", "content", "suspicious", "Uses an account or KYC verification pretext",
+            "Scammers claim a 'pending verification' or KYC problem to create a reason to act. "
+            "Check your account only through your bank's official app or website.",
+            " \u00b7 ".join(pretexts[:3]))))
+    return scored
 
 
 def analyze_attachments(text: str, attachments: List[str]) -> List[Scored]:
@@ -458,8 +604,14 @@ def build_recommendations(verdict: str, findings: List[Finding]) -> List[str]:
                     "yourself rather than using anything in this email.")
     if "url" in cats or "hidden-link" in ids:
         recs.append("Hover over links (without clicking) to see the real destination before trusting them.")
-    if "credential-request" in ids or "credential-mention" in ids:
-        recs.append("If you already entered a password, change it now and turn on two-factor authentication.")
+    if {"credential-request", "personal-data-request"} & ids:
+        recs.append("Never share OTPs, PINs, passwords, card details, Aadhaar, PAN or bank details through an "
+                    "email or link. If you already did, change your passwords, tell your bank at once and "
+                    "watch for transactions you did not make.")
+    if "payment-request" in ids or "upi-id" in ids:
+        recs.append("Do not send money or approve any UPI collect request. Banks never ask you to pay to "
+                    "'verify' an account. If you already paid, call your bank at once and report it on "
+                    "the national cybercrime helpline 1930 or at cybercrime.gov.in (India).")
     if "attachment" in cats:
         recs.append("Do not open the attachment. If it is genuinely expected, confirm with the sender by another channel.")
     if verdict != "safe":
@@ -501,7 +653,19 @@ def analyze_parsed(headers: Dict[str, str], body: str,
     urls, url_scored = analyze_urls(links)
     scored += url_scored
     scored += analyze_content(text, body, has_links=bool(links))
+    scored += analyze_payment(text)
     scored += analyze_attachments(text, attachments)
+    ids = {f.id for _, f in scored}
+    if "urgency" in ids and ({"credential-request", "payment-request", "personal-data-request"} & ids):
+        scored.append((10, make(
+            "combo", "content", "dangerous", "Pressure combined with a request for credentials or money",
+            "Urgency plus a request for login details or payment is the classic phishing pattern.")))
+    has_link_finding = any(f.id.startswith("url-") for _, f in scored)
+    if has_link_finding and ("urgency" in ids or "payment-request" in ids):
+        scored.append((10, make(
+            "combo-link", "url", "dangerous", "Pressure or a payment demand combined with a suspicious link",
+            "Urgent wording or a request to pay, together with a link that has red flags, is how most "
+            "phishing and payment scams deliver the victim to a fake page.")))
     scored += analyze_ml(predict_phishing_probability(text))
 
     scored.sort(key=lambda s: -s[0])
